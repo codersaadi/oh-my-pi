@@ -52,7 +52,12 @@ export const BENCHMARK_DEFINITIONS: BenchmarkDefinition[] = [
 			{ key: "ttg", label: "Turns to verified green", format: "number", higherIsBetter: false },
 			{ key: "pchr", label: "Cached input share", format: "percent", higherIsBetter: true },
 			{ key: "cost_per_verified_task", label: "USD per verified task", format: "usd", higherIsBetter: false },
-			{ key: "verified_tasks_per_dollar_minute", label: "Verified tasks / ($ · min)", format: "number", higherIsBetter: true },
+			{
+				key: "verified_tasks_per_dollar_minute",
+				label: "Verified tasks / ($ · min)",
+				format: "number",
+				higherIsBetter: true,
+			},
 			{ key: "median_wall_s", label: "Median wall s", format: "number", higherIsBetter: false },
 			{ key: "verified_rate", label: "Changes verified before yield", format: "percent", higherIsBetter: true },
 			{ key: "checks_during", label: "Checks during work/run", format: "number", higherIsBetter: false },

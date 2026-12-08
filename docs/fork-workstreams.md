@@ -34,3 +34,5 @@ The scope benchmark writes measured fields into its result and exposes them on t
 2. Weeks 3–5, B and C. Measure the effect of edit diagnostics, affected tests under five seconds, worker gates, stable prompt prefixes and code tombstones. Target 35–50% fewer turns and one third of baseline token cost.
 3. Weeks 6–8, D and E. Measure graph freshness, multi-hop lookups, repeated failures and advisor spend. Compare trigger-based routing against the single-trajectory baseline.
 4. Weeks 9–12, E and F. Measure hard-task resolution and all-branch spend. Exercise filesystem, process, credential and network policy on Linux, macOS and Windows. Keep unattended execution gated on that platform's results.
+
+The initial ChatGPT-backed baseline role selections are `openai-codex/gpt-5.4-mini` (smol), `openai-codex/gpt-5.4` (default) and `openai-codex/gpt-5.5` (slow). These are experiment settings awaiting a completed run. Use subscription access only, with a $0 incremental spend ceiling. Verify that model discovery and all inference stay inside the authorized backend before starting a live arm.

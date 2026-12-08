@@ -304,3 +304,22 @@ known-correct fix for a failed task), `--concurrency` (default 8).
   started with the bash tool's `name` stay up until teardown instead of
   stopping 3 s after omp exits. An explicit `--env OMP_DAEMON_IDLE_GRACE_MS=<ms>`
   wins.
+
+## Fork verified-task suite
+
+The 50-task cohort combines eight existing TypeScript repo tasks with 14 exercises each in Go, Python and Rust from Exercism via Aider. The TypeScript fixtures cover fixes and refactors. The polyglot fixtures are implementation exercises with published test contracts. Their pristine tests are restored for external scoring after the agent stops. Reference solutions stay outside the agent's workspace. Use separate fixture, run-output and agent-workspace directories.
+
+From the fork root, prepare the pinned suite with Python 3.12+, then run an arm using an authorized model backend. The preparation script reads both pinned commits from Git objects and ignores working-tree edits. The optional controls require the Go toolchain, Python and stable Cargo. They require the untouched starter to fail and the reference implementation to pass for every imported exercise.
+
+```sh
+git clone https://github.com/Aider-AI/polyglot-benchmark.git /tmp/aider-polyglot
+python3 packages/metaharness/scripts/prepare-verified-suite.py \
+  /tmp/aider-polyglot /tmp/omp-verified-50 --check-controls
+bun packages/metaharness/adapters/scope/cli.ts \
+  --tasks-dir /tmp/omp-verified-50 --model "$OMP_REFERENCE_MODEL" \
+  --runs 1 --concurrency 1 --output /tmp/omp-baseline/result.json
+```
+
+Use the full pinned cohort for cross-arm comparison. Keep model selection, billing, and egress configuration in the runner environment. Report API-equivalent cost estimates separately from subscription charges. A zero marginal charge cannot supply the denominator of a dollar-normalized throughput score.
+
+Triage failed and long attempts without model calls. From the fork root, run `bun packages/stats/src/scope-failures.ts /tmp/omp-baseline/result.json 20` for one JSON object per selected attempt. Tags are observed failure signals. Sessions without matching evidence return `needsReview: true`.

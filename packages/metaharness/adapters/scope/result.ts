@@ -18,6 +18,8 @@ export interface ScopeConfig {
 	systemPromptTemplate: string | null;
 	/** JSON file of `{ find, replace }` pairs applied to the rendered prompt. Absent in results written before the flag existed. */
 	rewrite?: string | null;
+	/** Explicit fixture root, when running a pinned external suite. */
+	tasksDir?: string;
 	tasks: string[];
 	runs: number;
 	concurrency: number;
@@ -174,14 +176,17 @@ export function summarize(runs: readonly ScopeRun[]): ScopeSummary {
 	const passes = eligible ? runs.filter(run => run.pass) : [];
 	const cost = sum(runs.map(run => run.costUsd));
 	const completeUsage = runs.every(run => run.tokens.cacheWrite !== undefined);
-	const input = sum(runs.map(run => run.tokens.input + run.tokens.cacheRead + (run.tokens.cacheWrite ?? 0)));
+	const multiTurn = runs.filter(run => run.turns > 1);
+	const input = sum(multiTurn.map(run => run.tokens.input + run.tokens.cacheRead + (run.tokens.cacheWrite ?? 0)));
 	const minutes = sum(runs.map(run => run.elapsedThroughOracleMs ?? 0)) / 60_000;
 
 	const checkMs = sum(runs.flatMap(run => run.checks.map(check => check.ms)));
 	return {
 		runs: runs.length,
 		turnsToGreen: median(passes.map(run => run.turns)),
-		promptCacheHitRatio: completeUsage ? ratio(sum(runs.map(run => run.tokens.cacheRead)), input) : null,
+		promptCacheHitRatio: multiTurn.every(run => run.tokens.cacheWrite !== undefined)
+			? ratio(sum(multiTurn.map(run => run.tokens.cacheRead)), input)
+			: null,
 		costPerVerifiedTask: completeUsage && eligible ? ratio(cost, passes.length) : null,
 		verifiedTasksPerDollarMinute: completeUsage && eligible && runs.every(run => run.elapsedThroughOracleMs !== undefined)
 			? ratio(passes.length, cost * minutes)
