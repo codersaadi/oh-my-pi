@@ -396,11 +396,16 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("browser uploadFile into a browser omp laun
 	test("keeps a tab's staged copies when it moves to a new worker, and removes them with the page", async () => {
 		const tab = chromiumHost("browser-upload-managed", tempDir).tab(`upload-managed-${crypto.randomUUID()}`);
 		const before = await stagingFolders();
+		let staged: string[] = [];
 		await tab.open(url);
 		try {
 			const file = path.join(tempDir, "recycled.txt");
 			await Bun.write(file, "outlives its worker");
 			expect(await tab.run(uploadCalls("recycled.txt", ["#direct"]), 15)).toEqual([]);
+			staged = [...(await stagingFolders())].filter(
+				name => name.startsWith(`omp-uploads-${process.pid}-`) && !before.has(name),
+			);
+			expect(staged).toHaveLength(1);
 			await fs.rm(file);
 			// Request interception that cannot be reset after the run moves the tab to a new worker.
 			const recycled = await tab.rawRun(
@@ -419,7 +424,8 @@ return "done";`,
 			await tab.close();
 		}
 		// omp closed the page it launched, the last reader of the copies.
-		expect([...(await stagingFolders())].filter(folder => !before.has(folder))).toEqual([]);
+		const remaining = await stagingFolders();
+		expect(staged.filter(folder => remaining.has(folder))).toEqual([]);
 	}, 60_000);
 });
 

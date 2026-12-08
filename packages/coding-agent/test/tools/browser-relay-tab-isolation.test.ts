@@ -850,17 +850,19 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 	}, 60_000);
 
 	it("saves a PDF a link opens in the tab as the tab's download", async () => {
-		await withRelay(async ({ fixture, open }) => {
-			const { name, tab } = await open("pdf", { url: "/download" });
-			const pdfUrl = `${fixture.origin}/statement.pdf`;
-			// Chrome detaches omp as the tab opens its PDF viewer, which may fail this call.
-			const clicked = await run(name, "await tab.click('#pdf');", 20_000).then(shown, (error: unknown) =>
-				String(error),
-			);
-			expect(clicked).toContain(pdfUrl);
-			// The call can end on the PDF's response, before the viewer commits; leaving then would cancel it, and the
-			// tab would never have shown the PDF.
-			await fixture.inExtension(`(() => {
+		const downloadLog: string[] = [];
+		await withRelay(
+			async ({ fixture, open }) => {
+				const { name, tab } = await open("pdf", { url: "/download" });
+				const pdfUrl = `${fixture.origin}/statement.pdf`;
+				// Chrome detaches omp as the tab opens its PDF viewer, which may fail this call.
+				const clicked = await run(name, "await tab.click('#pdf');", 20_000).then(shown, (error: unknown) =>
+					String(error),
+				);
+				expect(clicked).toContain(pdfUrl);
+				// The call can end on the PDF's response, before the viewer commits; leaving then would cancel it, and the
+				// tab would never have shown the PDF.
+				await fixture.inExtension(`(() => {
 	const { promise, resolve } = Promise.withResolvers();
 	const tabId = ${chromeTabId(tab.targetId)};
 	const settle = tab => {
@@ -873,12 +875,30 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 	chrome.tabs.get(tabId).then(settle);
 	return promise;
 })()`);
-			await run(name, `await tab.goto(${JSON.stringify(`${fixture.origin}/download`)});`, 20_000);
-			const result = await run(name, "return await tab.waitForDownload({ timeout: 10000 });", 20_000);
-			const saved = result.returnValue as BrowserDownload;
-			expect(saved).toMatchObject({ mimeType: "application/pdf", state: "complete" });
-			expect(await Bun.file(saved.path).text()).toBe(PDF);
-		});
+				// The viewer is visible before the relay finishes its native-download grace period. Wait for
+				// Chrome's item before leaving, then check that the next worker can still retrieve it.
+				const deadline = Date.now() + 15_000;
+				while (
+					!(await fixture.inExtension(
+						`chrome.downloads.search({ url: ${JSON.stringify(pdfUrl)} }).then(items => items.length > 0)`,
+					))
+				) {
+					if (Date.now() >= deadline)
+						throw new Error(
+							`Chrome never started the PDF download while its viewer was open. Relay events: ${downloadLog.join(" | ") || "none"}`,
+						);
+					await Bun.sleep(50);
+				}
+				await run(name, `await tab.goto(${JSON.stringify(`${fixture.origin}/download`)});`, 20_000);
+				const result = await run(name, "return await tab.waitForDownload({ timeout: 10000 });", 20_000);
+				const saved = result.returnValue as BrowserDownload;
+				expect(saved).toMatchObject({ mimeType: "application/pdf", state: "complete" });
+				expect(await Bun.file(saved.path).text()).toBe(PDF);
+			},
+			(message, data) => {
+				if (/PDF|tab detached/i.test(message)) downloadLog.push(`${message}: ${JSON.stringify(data)}`);
+			},
+		);
 	}, 60_000);
 
 	it("saves a file the page fetches with the user's session", async () => {

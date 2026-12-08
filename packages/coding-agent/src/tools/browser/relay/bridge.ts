@@ -471,6 +471,7 @@ const PDF_DOWNLOAD_GRACE_MS = 1_500;
 /** A PDF a tab's document response named, until omp saves or drops it (`#tabPdfs`). */
 interface TabPdf {
 	url: string;
+	loaderId: string | undefined;
 	shown: boolean;
 	graced: boolean;
 	/** The tab reported a load since the response; a finished one at another URL means the PDF never showed. */
@@ -3035,14 +3036,17 @@ export class RelayBridge {
 	#watchPdfNavigation(tab: TabState, method: string, params: Record<string, unknown> | undefined): void {
 		if (method === "Page.frameNavigated" && isRecord(params?.frame) && !isChildFrame(params.frame)) {
 			const pdf = this.#tabPdfs.get(tab.tabKey);
-			if (pdf && !pdf.shown && params.frame.url !== pdf.url) this.#tabPdfs.delete(tab.tabKey);
+			// Chrome can commit its viewer URL under the same loader before the tab snapshot names the PDF.
+			const sameLoader = pdf?.loaderId !== undefined && params.frame.loaderId === pdf.loaderId;
+			if (pdf && !pdf.shown && !sameLoader && params.frame.url !== pdf.url) this.#tabPdfs.delete(tab.tabKey);
 			return;
 		}
 		if (params?.type !== "Document" || typeof params.requestId !== "string") return;
+		const requestKey = `${tab.tabKey}:${params.requestId}`;
 		if (method === "Network.requestWillBeSent") {
 			const request = params.request;
 			if (!isRecord(request) || typeof request.method !== "string") return;
-			this.#documentRequests.set(params.requestId, request.method);
+			this.#documentRequests.set(requestKey, request.method);
 			// Responses that never came (cancelled navigations) must not pile up.
 			if (this.#documentRequests.size > 256) {
 				const oldest = this.#documentRequests.keys().next().value;
@@ -3051,14 +3055,20 @@ export class RelayBridge {
 			return;
 		}
 		if (method !== "Network.responseReceived") return;
-		const requestMethod = this.#documentRequests.get(params.requestId);
-		this.#documentRequests.delete(params.requestId);
+		const requestMethod = this.#documentRequests.get(requestKey);
+		this.#documentRequests.delete(requestKey);
 		const response = params.response;
 		if (!isRecord(response) || typeof response.url !== "string" || response.mimeType !== "application/pdf") return;
 		if (requestMethod !== "GET" || !this.#tabDriven(tab.tabKey)) return;
 		const url = response.url;
 		const tabKey = tab.tabKey;
-		const pdf: TabPdf = { url, shown: tab.url === url, graced: false, loading: false };
+		const pdf: TabPdf = {
+			url,
+			loaderId: typeof params.loaderId === "string" ? params.loaderId : undefined,
+			shown: tab.url === url,
+			graced: false,
+			loading: false,
+		};
 		this.#tabPdfs.set(tabKey, pdf);
 		setTimeout(() => {
 			pdf.graced = true;
@@ -3071,8 +3081,8 @@ export class RelayBridge {
 	 * itself. A frame's PDF is no PDF the tab shows: it waits until the tab commits another document.
 	 */
 	#saveShownPdf(tabKey: string, pdf: TabPdf): void {
-		if (!pdf.shown || !pdf.graced) return;
-		if (this.#tabPdfs.get(tabKey) === pdf) this.#tabPdfs.delete(tabKey);
+		if (!pdf.shown || !pdf.graced || this.#tabPdfs.get(tabKey) !== pdf) return;
+		this.#tabPdfs.delete(tabKey);
 		const shown = this.#tabs.get(tabKey);
 		if (!shown || this.#downloadOwners.downloaded(tabKey, pdf.url)) return;
 		const inst = this.#instances.get(shown.instanceId);

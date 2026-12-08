@@ -2201,6 +2201,30 @@ describe("RelayBridge foreign extension frames", () => {
 });
 
 describe("RelayBridge downloads", () => {
+	it("keeps a pending PDF when Chrome commits its viewer under the PDF document loader", async () => {
+		const { bridge, ext } = relay([tab({ tabId: 1 })], {}, { downloadsProtocol: 2 });
+		await driveTab(bridge, ext, 1);
+		const url = "https://example.com/view.pdf";
+		await cdpEvent(bridge, ext, "Network.requestWillBeSent", {
+			type: "Document",
+			requestId: "pdf",
+			request: { method: "GET" },
+		});
+		await cdpEvent(bridge, ext, "Network.responseReceived", {
+			type: "Document",
+			requestId: "pdf",
+			loaderId: "pdf-loader",
+			response: { url, mimeType: "application/pdf" },
+		});
+		await cdpEvent(bridge, ext, "Page.frameNavigated", {
+			frame: { loaderId: "pdf-loader", url: "chrome-extension://viewer/index.html" },
+		});
+		await fromExt(bridge, ext, { t: "tabUpdated", tab: tab({ tabId: 1, url, status: "complete" }) });
+		await Bun.sleep(1600);
+		expect(ext.rpcs("download")).toMatchObject([{ op: "download", tabId: 1, url }]);
+		await ack(bridge, ext, "download", { downloadId: 7 });
+	});
+
 	const item = (id: number, overrides: Record<string, unknown> = {}) => ({
 		id,
 		url: "https://bank.example/export.csv",
