@@ -15,20 +15,21 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
-      - "packages/**"
-      - "crates/**"
-      - "scripts/**"
-      - "docs/**"
-  # PRs only evaluate when nix inputs change; main pushes cover every other
-  # path, and fork PRs would otherwise queue an approval each time.
   pull_request:
     branches: [main]
     paths:
       - ".github/workflows/nix.yml"
+      - ".cargo/**"
       - "flake.nix"
       - "flake.lock"
       - "nix/**"
       - "bun.lock"
+      - "package.json"
+      - "patches/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
 
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"

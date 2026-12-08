@@ -181,6 +181,25 @@ describe("LSP diagnostics freshness", () => {
 	const writethroughOf = (enableFormat: boolean, enableDiagnostics: boolean) =>
 		createLspWritethrough(cwd, { enableFormat, enableDiagnostics });
 
+	it("reports a new error without counting a pre-existing error on the same write", async () => {
+		const filePath = file("delta.ts");
+		await Bun.write(filePath, "before");
+		mockLspServer(
+			cwd,
+			(client, uri) => {
+				const version = client.openFiles.get(uri)?.version ?? 0;
+				const oldError = createDiagnostic("existing error", 101);
+				const diagnostics = version === 1 ? [oldError] : [oldError, createDiagnostic("new error", 102)];
+				publishDiagnostics(client, uri, diagnostics, version);
+			},
+			true,
+		);
+		const writethrough = createLspWritethrough(cwd, { enableDiagnostics: true, measureDiagnosticDelta: true });
+		const result = await writethrough(filePath, "after");
+		expect(result.diagnostics?.newErrorCount).toBe(1);
+		expect(result.diagnostics?.errorIdentities).toBeUndefined();
+	});
+
 	it("announces watched-file creates without starting a server when write-time features are disabled", async () => {
 		const cases: Array<[name: string, servers: Array<[string, ServerConfig]>]> = [
 			["probe.module.scss", []],

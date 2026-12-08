@@ -16,6 +16,8 @@ import { getEditStore } from "../edit/store";
 import { normalizeToLF } from "../edit/normalize";
 import { InternalUrlRouter, sessionResolveContext } from "../internal-urls";
 import { InternalUrlFilesystem } from "../internal-urls/url-filesystem";
+import { countNewEditErrors, observeEditDiagnostics } from "../lsp/edit-diagnostics";
+import { cfgLspEnabled, cfgLspMeasureEditDiagnostics, cfgOperatorLspSources } from "../lsp/settings";
 import { formatHashlineHeader } from "./hashline-format";
 
 import astEditDescription from "../prompts/tools/ast-edit.md" with { type: "text" };
@@ -468,6 +470,30 @@ export class AstEditTool implements AgentTool<typeof astEditSchema, AstEditToolD
 								if (absolute !== undefined && before) journaled.push({ path: absolute, before });
 							}
 						}
+						const measure =
+							fileList.length <= 8 &&
+							this.session.enableLsp !== false &&
+							cfgLspEnabled.get(this.session.settings) &&
+							cfgLspMeasureEditDiagnostics.get(this.session.settings);
+						const policy = cfgOperatorLspSources.get(this.session.settings);
+						const beforeDiagnostics = measure
+							? new Map(
+									await Promise.all(
+										fileList.map(async relativePath => {
+											const absolute = await resultSnapshotPath(
+												relativePath,
+												this.session.cwd,
+												applyContext,
+											);
+											const before =
+												absolute === undefined
+													? undefined
+													: await observeEditDiagnostics(absolute, this.session.cwd, policy);
+											return [relativePath, before] as const;
+										}),
+									),
+								)
+							: undefined;
 						const applyResult = await runAstEditOnce(multiTargets, resolvedSearchPath, globFilter, {
 							rewrites: normalizedRewrites,
 							dryRun: false,
@@ -545,6 +571,22 @@ export class AstEditTool implements AgentTool<typeof astEditSchema, AstEditToolD
 							appliedFileList.some(
 								filePath => fileReplacementCounts.get(filePath) !== appliedFileReplacementCounts.get(filePath),
 							);
+						if (beforeDiagnostics && !stalePreview && appliedDetails.applied) {
+							const delta = await Promise.all(
+								appliedFileList.map(async relativePath => {
+									const file = await resultSnapshotPath(relativePath, this.session.cwd, applyContext);
+									const before = beforeDiagnostics.get(relativePath);
+									if (file === undefined || !before) return undefined;
+									return countNewEditErrors(
+										before,
+										await observeEditDiagnostics(file, this.session.cwd, policy),
+									);
+								}),
+							);
+							if (delta.every(count => count !== undefined)) {
+								appliedDetails.newErrorCount = delta.reduce((total, count) => total + count, 0);
+							}
+						}
 						if (stalePreview) {
 							const staleText =
 								applyResult.totalReplacements === 0

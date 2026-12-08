@@ -6,6 +6,7 @@ export interface AstEditToolDetails {
 	filesTouched: number;
 	filesSearched: number;
 	applied: boolean;
+	newErrorCount?: number;
 	limitReached: boolean;
 	parseErrors?: string[];
 	/** Total parse error count before {@link PARSE_ERRORS_LIMIT} capping. Omitted when no errors. */

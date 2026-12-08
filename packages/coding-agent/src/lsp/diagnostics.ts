@@ -544,6 +544,7 @@ export async function waitForRebuiltDiagnostics(
 export type ServerVersionMap = Map<string, number>;
 
 interface GetDiagnosticsForFileOptions {
+	captureErrorIdentities?: boolean;
 	signal?: AbortSignal;
 	minVersions?: ServerVersionMap;
 	expectedDocumentVersions?: ServerVersionMap;
@@ -665,8 +666,11 @@ export async function getDiagnosticsForFile(
 	);
 
 	const unreported: string[] = [];
-	for (const result of results) {
-		if (result.status !== "fulfilled") continue;
+	for (const [index, result] of results.entries()) {
+		if (result.status !== "fulfilled") {
+			if (options.captureErrorIdentities) unreported.push(servers[index][0]);
+			continue;
+		}
 		// A server that sent no fresh report leaves the file unverified: counting it
 		// as a server that answered would report the file as clean.
 		if (result.value.diagnostics === undefined) {
@@ -696,6 +700,7 @@ export async function getDiagnosticsForFile(
 			messages: [],
 			summary: unreportedField ? unreportedSummary(unreportedField) : "OK",
 			errored: false,
+			...(options.captureErrorIdentities && { errorIdentities: [] }),
 			unreported: unreportedField,
 		};
 	}
@@ -711,6 +716,11 @@ export async function getDiagnosticsForFile(
 		messages: limited,
 		summary: unreportedField ? unreportedSummary(unreportedField, summary) : summary,
 		errored: hasErrors,
+		...(options.captureErrorIdentities && {
+			errorIdentities: uniqueDiagnostics
+				.filter(diagnostic => diagnostic.severity === 1)
+				.map(({ source, code, message }) => JSON.stringify([source, code, message])),
+		}),
 		unreported: unreportedField,
 	};
 }

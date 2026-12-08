@@ -28,6 +28,7 @@ export const probe = {
 	searchCalls: [] as unknown[],
 	/** What `chrome.downloads.search` answers. */
 	searchResult: [] as unknown[],
+	startDownload: (_url: string): number => 7,
 	/** `chrome.tabs.sendMessage` calls: tab and message. */
 	tabMessages: [] as Array<{ tabId: number; message: unknown }>,
 	/** `chrome.scripting.executeScript` calls that injected files. */
@@ -208,6 +209,7 @@ globals.chrome = {
 	...(Bun.env.PROBE_DOWNLOADS === "1"
 		? {
 				downloads: {
+					download: async ({ url }: { url: string }) => probe.startDownload(url),
 					search: async (query: unknown) => {
 						probe.searchCalls.push(query);
 						return probe.searchResult;

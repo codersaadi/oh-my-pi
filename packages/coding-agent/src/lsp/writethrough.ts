@@ -26,6 +26,7 @@ import {
 	unreportedSummary,
 } from "./diagnostics";
 import { type FileDiagnosticsResult, FileFormatResult } from "../tools/details/lsp";
+import { countNewEditErrors, errorSnapshot, observeEditDiagnostics } from "./edit-diagnostics";
 import { notifyFileSaved, splitServers, syncFileContent } from "./servers";
 import { FileChangeType, type LspClient, type ServerConfig } from "./types";
 import { summarizeDiagnosticMessages } from "./utils";
@@ -90,6 +91,7 @@ export interface WritethroughOptions {
 	enableFormat?: boolean;
 	/** Whether to get LSP diagnostics after writing */
 	enableDiagnostics?: boolean;
+	measureDiagnosticDelta?: boolean;
 	/** Called when diagnostics arrive after the main timeout. */
 	onDeferredDiagnostics?: (diagnostics: FileDiagnosticsResult) => void;
 	/** Signal to cancel a pending deferred diagnostics fetch. */
@@ -106,6 +108,7 @@ export interface WritethroughOptions {
 type ResolvedWritethroughOptions = {
 	enableFormat: boolean;
 	enableDiagnostics: boolean;
+	measureDiagnosticDelta?: boolean;
 	transformDiagnostics?: (absPath: string, result: FileDiagnosticsResult) => FileDiagnosticsResult;
 	/** Per-server wait budget (ms) for diagnostics delivered late through the deferred channel. */
 	deferredWaitMs: number;
@@ -350,6 +353,7 @@ async function fetchDiagnosticsWithDeferral(args: {
 	minVersions: ServerVersionMap | undefined;
 	expectedDocumentVersions: ServerVersionMap | undefined;
 	transformDiagnostics?: ResolvedWritethroughOptions["transformDiagnostics"];
+	captureErrorIdentities?: boolean;
 	deferredWaitMs: number;
 	deferred?: { onDeferredDiagnostics: (diagnostics: FileDiagnosticsResult) => void; signal: AbortSignal };
 	signal?: AbortSignal;
@@ -361,6 +365,7 @@ async function fetchDiagnosticsWithDeferral(args: {
 		servers,
 		minVersions,
 		expectedDocumentVersions,
+		captureErrorIdentities,
 		transformDiagnostics,
 		deferredWaitMs,
 		deferred,
@@ -376,6 +381,7 @@ async function fetchDiagnosticsWithDeferral(args: {
 				signal,
 				minVersions,
 				expectedDocumentVersions,
+				captureErrorIdentities,
 			}),
 		);
 	}
@@ -386,6 +392,7 @@ async function fetchDiagnosticsWithDeferral(args: {
 		minVersions,
 		expectedDocumentVersions,
 		timeoutMs: deferredWaitMs,
+		captureErrorIdentities,
 	});
 	const INLINE_TIMEOUT = Symbol("inline-diagnostics-timeout");
 	const raced = await Promise.race([
@@ -480,6 +487,10 @@ async function runLspWritethrough(
 		return { finalContent, diagnostics: undefined };
 	}
 	const { lspServers, customLinterServers } = splitServers(servers);
+	const measureDelta = options.measureDiagnosticDelta && enableDiagnostics && !contentAlreadyWritten;
+	const before = measureDelta
+		? await observeEditDiagnostics(dst, cwd, options.sourcePolicy, signal, changeType === FileChangeType.Created)
+		: undefined;
 	const useCustomFormatter = enableFormat && customLinterServers.length > 0;
 
 	// Capture diagnostic versions BEFORE syncing to detect stale diagnostics
@@ -633,13 +644,21 @@ async function runLspWritethrough(
 			servers,
 			minVersions,
 			expectedDocumentVersions,
-			transformDiagnostics: options.transformDiagnostics,
+			transformDiagnostics: measureDelta ? undefined : options.transformDiagnostics,
+			captureErrorIdentities:
+				measureDelta && lspServers.every(([name]) => minVersions?.has(name) && expectedDocumentVersions?.has(name)),
 			deferredWaitMs: options.deferredWaitMs,
-			deferred,
+			deferred: measureDelta ? undefined : deferred,
 			signal,
 		});
 	}
 
+	if (measureDelta && diagnostics) {
+		const newErrorCount = countNewEditErrors(before, errorSnapshot(diagnostics));
+		const { errorIdentities: _privateIdentities, ...report } = diagnostics;
+		diagnostics = options.transformDiagnostics?.(dst, report) ?? report;
+		if (newErrorCount !== undefined) diagnostics.newErrorCount = newErrorCount;
+	}
 	if (formatter !== undefined) {
 		// Carries the formatter result. With diagnostics requested, none arrived in time
 		// (or they come later through the deferred channel): do not vouch for the file.
@@ -732,6 +751,7 @@ export function createLspWritethrough(cwd: string, options?: WritethroughOptions
 		enableFormat: options?.enableFormat ?? false,
 		enableDiagnostics: options?.enableDiagnostics ?? false,
 		transformDiagnostics: options?.transformDiagnostics,
+		measureDiagnosticDelta: options?.measureDiagnosticDelta,
 		deferredWaitMs: deferredDiagnosticsWaitMs(options?.requestTimeoutSec),
 		sourcePolicy: options?.sourcePolicy ?? DEFAULT_LSP_SOURCE_POLICY,
 	};

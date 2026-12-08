@@ -107,6 +107,15 @@ it("forwards a driven tab's download with the tab that reported it, and never ho
 	expect(filenameSuggested).toEqual([]);
 });
 
+it.each(["early", "late"])("attributes a relay PDF when download creation is %s relative to the RPC result", order => {
+	const { sent } = runProbe({ downloads: true, scenario: `relay-download-${order}` });
+	expect(rpcResults(sent)).toEqual([{ t: "rpcResult", id: 1, ok: true, result: { downloadId: 7 } }]);
+	expect(sent.filter(frame => frame.t === "download")).toEqual([
+		{ t: "download", tabId: 5, download: expect.objectContaining({ id: 7, state: "in_progress" }) },
+		{ t: "download", download: expect.objectContaining({ id: 7, state: "complete" }) },
+	]);
+});
+
 it("forwards panel calls to the relay, answers them by id with the tab's page target, and fails them when the relay unlinks", () => {
 	const { sent, panelReceived, linkRequests } = runProbe({ scenario: "panel" });
 	const calls = sent.filter(frame => frame.t === "call");

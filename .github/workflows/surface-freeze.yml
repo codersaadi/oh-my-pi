@@ -1,0 +1,29 @@
+name: Fork surface freeze
+on:
+  pull_request:
+    branches: [main]
+concurrency:
+  group: freeze-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  freeze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - run: python3 candidate/scripts/check-surface-freeze.py base candidate
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - name: Test offline metric comparison
+        working-directory: candidate/packages/metaharness
+        run: bun test adapters/scope/gate.test.ts adapters/scope/scorecard.test.ts

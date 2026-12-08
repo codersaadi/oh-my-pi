@@ -39,6 +39,7 @@ import { DeferredDiagnostics } from "../lsp/deferred-diagnostics";
 import { getDiagnosticsLedger } from "../lsp/diagnostics-ledger";
 import {
 	cfgLspDiagnosticsDeduplicate,
+	cfgLspMeasureEditDiagnostics,
 	cfgLspDiagnosticsOnWrite,
 	cfgLspEnabled,
 	cfgLspFormatOnWrite,
@@ -459,6 +460,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		const writethrough = createLspWritethrough(this.session.cwd, {
 			enableFormat: cfgLspFormatOnWrite.get(settings),
 			enableDiagnostics,
+			measureDiagnosticDelta: cfgLspMeasureEditDiagnostics.get(settings),
 			transformDiagnostics: dedup
 				? (path, result) => getDiagnosticsLedger(this.session).reduce(path, result)
 				: undefined,

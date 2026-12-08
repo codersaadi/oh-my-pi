@@ -304,3 +304,35 @@ known-correct fix for a failed task), `--concurrency` (default 8).
   started with the bash tool's `name` stay up until teardown instead of
   stopping 3 s after omp exits. An explicit `--env OMP_DAEMON_IDLE_GRACE_MS=<ms>`
   wins.
+
+## Fork verified-task suite
+
+The 50-task cohort combines eight existing TypeScript repo tasks with 14 exercises each in Go, Python and Rust from Exercism via Aider. The TypeScript fixtures cover fixes and refactors. The polyglot fixtures are implementation exercises with published test contracts. Their pristine tests are restored for external scoring after the agent stops. Reference solutions stay outside the agent's workspace. Use separate fixture, run-output and agent-workspace directories.
+
+From the fork root, prepare the pinned suite with Python 3.12+, then run an arm using an authorized model backend. The preparation script reads both pinned commits from Git objects and ignores working-tree edits. The optional controls require the Go toolchain, Python and stable Cargo. They require the untouched starter to fail and the reference implementation to pass for every imported exercise.
+
+```sh
+git clone https://github.com/Aider-AI/polyglot-benchmark.git /tmp/aider-polyglot
+python3 packages/metaharness/scripts/prepare-verified-suite.py \
+  /tmp/aider-polyglot /tmp/omp-verified-50 --check-controls
+bun packages/metaharness/adapters/scope/cli.ts \
+  --tasks-dir /tmp/omp-verified-50 --model "$OMP_REFERENCE_MODEL" \
+  --runs 1 --concurrency 1 --output /tmp/omp-baseline/result.json
+```
+
+Use the full pinned cohort for cross-arm comparison. Keep model selection, billing, and egress configuration in the runner environment. Report API-equivalent cost estimates separately from subscription charges. A zero marginal charge cannot supply the denominator of a dollar-normalized throughput score.
+
+Triage failed and long attempts without model calls. From the fork root, run `bun packages/stats/src/scope-failures.ts /tmp/omp-baseline/result.json 20` for one JSON object per selected attempt. Tags are observed failure signals. Sessions without matching evidence return `needsReview: true`.
+
+### Paired regression check
+
+Run both arms with `--measure-edit-diagnostics` when collecting evidence for the merge gate. Use the same pinned fixtures, toolchain, available language servers, model and run settings on both sides. This mode records edit, write and applied AST-edit evidence. Batched writes, unsupported file types, and late or incomplete language-server reports can leave an observation unknown. Unknown observations count against coverage and do not count as clean.
+
+Compare one completed baseline and candidate per reference model. The comparison checks the fixture fingerprint, including hidden oracle content, and recalculates metrics from attempt rows.
+
+```sh
+bun packages/metaharness/adapters/scope/gate.ts \
+  /tmp/omp-baseline/result.json /tmp/omp-candidate/result.json
+```
+
+The comparator runs offline. It exits nonzero for incomplete or unmatched runs, unavailable metrics, a regression, or a tie. CI can invoke it with results from a trusted evaluation runner after the reference baselines are available. The comparison script starts no model calls.

@@ -12,10 +12,14 @@ import {
 	SessionManager,
 	type SessionStats,
 } from "@oh-my-pi/pi-coding-agent";
+import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { resolveDispatchDetails } from "@oh-my-pi/pi-coding-agent/tools/resolve";
+import { toolCommandDispatches } from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
-import { isEnoent, logger, TempDir } from "@oh-my-pi/pi-utils";
+import { isEnoent, isRecord, logger, TempDir } from "@oh-my-pi/pi-utils";
 import type { SharedInfra } from "@oh-my-pi/typescript-edit-benchmark/in-process-client";
 import { analyzeCalls, type ToolCallRecord, verifies } from "./checks";
+import { observeMutation } from "./edit-telemetry";
 import type { ScopeRun } from "./result";
 import type { ScopeTask, VerifySpec } from "./tasks";
 
@@ -25,6 +29,7 @@ export type PromptRewrite = readonly [find: string, replace: string];
 /** Session settings shared by every run of an arm. */
 export interface TrialConfig {
 	model: string;
+	measureEditDiagnostics: boolean;
 	thinking: ConfiguredThinkingLevel | undefined;
 	/** Text appended to the system prompt. */
 	appendSystemPrompt: string | undefined;
@@ -259,6 +264,20 @@ export async function runTrial(
 	record({ type: "prompt", cwd: task.cwd, text: task.prompt });
 
 	const timeline = new CallTimeline();
+	const editDiagnostics = config.measureEditDiagnostics ? { clean: 0, introducedErrors: 0, unknown: 0 } : undefined;
+	const recordMutation = (tool: string, details: unknown) => {
+		if (!editDiagnostics) return;
+		const observation = observeMutation(tool, details);
+		if (observation) editDiagnostics[observation]++;
+	};
+	const settings = config.measureEditDiagnostics
+		? Settings.instance.overlay({
+				"lsp.enabled": true,
+				"lsp.diagnosticsOnEdit": true,
+				"lsp.diagnosticsOnWrite": true,
+				"lsp.measureEditDiagnostics": true,
+			})
+		: undefined;
 	let modelMs = 0;
 	let turns = 0;
 	let error: string | null = null;
@@ -283,7 +302,8 @@ export async function runTrial(
 			agentRegistry: new AgentRegistry(),
 			hasUI: false,
 			enableMCP: false,
-			enableLsp: false,
+			enableLsp: config.measureEditDiagnostics,
+			settings,
 			skills: [],
 			rules: [],
 			contextFiles: [],
@@ -296,6 +316,21 @@ export async function runTrial(
 				record({ type: event.type, t, toolCallId: event.toolCallId, toolName: event.toolName, args: event.args });
 			} else if (event.type === "tool_execution_end") {
 				timeline.end(event.toolCallId, t);
+				if (editDiagnostics) {
+					const { toolName, result } = event;
+					const recordResult = (name: string, details: unknown, succeeded: boolean) => {
+						const resolution = resolveDispatchDetails(name, { details });
+						if (resolution?.action === "apply" && resolution.sourceToolName) {
+							recordMutation(resolution.sourceToolName, resolution.sourceResultDetails);
+						} else if (succeeded) {
+							recordMutation(name, details);
+						}
+					};
+					if (isRecord(result)) recordResult(toolName, result.details, !event.isError);
+					for (const dispatch of toolCommandDispatches(toolName, result)) {
+						if (dispatch.mode === "execute") recordResult(dispatch.tool, dispatch.inner, dispatch.exitCode === 0);
+					}
+				}
 				record({
 					type: event.type,
 					t,
@@ -325,10 +360,10 @@ export async function runTrial(
 			wallMs = performance.now() - promptStart;
 		}
 		answer = session.getLastAssistantText() ?? "";
-		stats = session.getSessionStats();
 	} catch (err) {
 		error ??= err instanceof Error ? err.message : String(err);
 	} finally {
+		stats = session?.getSessionStats();
 		await session?.dispose();
 		await sink.end();
 	}
@@ -345,6 +380,9 @@ export async function runTrial(
 		error,
 		...score(task, { calls: timeline.calls, files, changed, error, verifyFailures }),
 		wallMs: Math.round(wallMs),
+		elapsedThroughOracleMs: Math.round(performance.now() - promptStart),
+		hasCommandOracle: Boolean(task.verify.commands?.length),
+		editDiagnostics,
 		modelMs: Math.round(modelMs),
 		toolMs: Math.round(busyMs(timeline.intervals)),
 		turns,
@@ -355,6 +393,7 @@ export async function runTrial(
 			output: stats?.tokens.output ?? 0,
 			reasoning: stats?.tokens.reasoning ?? 0,
 			cacheRead: stats?.tokens.cacheRead ?? 0,
+			cacheWrite: stats?.tokens.cacheWrite,
 		},
 		costUsd: stats?.cost ?? 0,
 		trace,
