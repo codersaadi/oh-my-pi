@@ -325,10 +325,10 @@ export async function runTrial(
 			wallMs = performance.now() - promptStart;
 		}
 		answer = session.getLastAssistantText() ?? "";
-		stats = session.getSessionStats();
 	} catch (err) {
 		error ??= err instanceof Error ? err.message : String(err);
 	} finally {
+		stats = session?.getSessionStats();
 		await session?.dispose();
 		await sink.end();
 	}
@@ -345,6 +345,8 @@ export async function runTrial(
 		error,
 		...score(task, { calls: timeline.calls, files, changed, error, verifyFailures }),
 		wallMs: Math.round(wallMs),
+		elapsedThroughOracleMs: Math.round(performance.now() - promptStart),
+		hasCommandOracle: Boolean(task.verify.commands?.length),
 		modelMs: Math.round(modelMs),
 		toolMs: Math.round(busyMs(timeline.intervals)),
 		turns,
@@ -355,6 +357,7 @@ export async function runTrial(
 			output: stats?.tokens.output ?? 0,
 			reasoning: stats?.tokens.reasoning ?? 0,
 			cacheRead: stats?.tokens.cacheRead ?? 0,
+			cacheWrite: stats?.tokens.cacheWrite,
 		},
 		costUsd: stats?.cost ?? 0,
 		trace,

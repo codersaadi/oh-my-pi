@@ -34,6 +34,9 @@ export interface ScopeRun {
 	/** Why the outcome is wrong: verifier misses and out-of-scope edits. Empty on pass. */
 	failures: string[];
 	wallMs: number;
+	/** Prompt through external verification, including failures. Absent from older runs. */
+	elapsedThroughOracleMs?: number;
+	hasCommandOracle?: boolean;
 	/** Sum of provider request durations. */
 	modelMs: number;
 	/** Wall time with at least one tool running. */
@@ -48,7 +51,7 @@ export interface ScopeRun {
 	changed: string[];
 	/** Changed files outside the task's scope. */
 	outOfScope: string[];
-	tokens: { input: number; output: number; reasoning: number; cacheRead: number };
+	tokens: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite?: number };
 	costUsd: number;
 	/** ndjson event trace, relative to the job dir. */
 	trace: string;
@@ -56,6 +59,10 @@ export interface ScopeRun {
 
 /** Aggregates over every finished run; `null` until one finishes. */
 export interface ScopeSummary {
+	turnsToGreen?: number | null;
+	promptCacheHitRatio?: number | null;
+	costPerVerifiedTask?: number | null;
+	verifiedTasksPerDollarMinute?: number | null;
 	runs: number;
 	passRate: number | null;
 	medianWallS: number | null;
@@ -162,9 +169,23 @@ function stats(runs: readonly ScopeRun[]): RunStats {
 /** Recomputes {@link ScopeResult.summary}; the CLI calls it after every run. */
 export function summarize(runs: readonly ScopeRun[]): ScopeSummary {
 	const all = stats(runs);
+	// Mixed arms (e.g. answer-only tasks) cannot establish a command-oracle baseline.
+	const eligible = runs.length > 0 && runs.every(run => run.hasCommandOracle);
+	const passes = eligible ? runs.filter(run => run.pass) : [];
+	const cost = sum(runs.map(run => run.costUsd));
+	const completeUsage = runs.every(run => run.tokens.cacheWrite !== undefined);
+	const input = sum(runs.map(run => run.tokens.input + run.tokens.cacheRead + (run.tokens.cacheWrite ?? 0)));
+	const minutes = sum(runs.map(run => run.elapsedThroughOracleMs ?? 0)) / 60_000;
+
 	const checkMs = sum(runs.flatMap(run => run.checks.map(check => check.ms)));
 	return {
 		runs: runs.length,
+		turnsToGreen: median(passes.map(run => run.turns)),
+		promptCacheHitRatio: completeUsage ? ratio(sum(runs.map(run => run.tokens.cacheRead)), input) : null,
+		costPerVerifiedTask: completeUsage && eligible ? ratio(cost, passes.length) : null,
+		verifiedTasksPerDollarMinute: completeUsage && eligible && runs.every(run => run.elapsedThroughOracleMs !== undefined)
+			? ratio(passes.length, cost * minutes)
+			: null,
 		passRate: ratio(all.passes, runs.length),
 		medianWallS: all.wallS,
 		medianTurns: all.turns,
@@ -175,7 +196,7 @@ export function summarize(runs: readonly ScopeRun[]): ScopeSummary {
 		slowChecksPerRun: all.slow,
 		checkShare: ratio(checkMs, sum(runs.map(run => run.wallMs))),
 		scopeCreepRate: ratio(all.creep, runs.length),
-		costUsd: sum(runs.map(run => run.costUsd)),
+		costUsd: cost,
 		tokIn: sum(runs.map(run => run.tokens.input)),
 		tokOut: sum(runs.map(run => run.tokens.output)),
 	};
