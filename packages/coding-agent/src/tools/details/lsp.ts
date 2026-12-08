@@ -43,6 +43,10 @@ export interface FileDiagnosticsResult {
 	summary: string;
 	/** Whether there are any errors (severity 1) */
 	errored: boolean;
+	/** Complete error identities when explicitly requested for comparison. */
+	errorIdentities?: string[];
+	/** Number of new errors versus the same file before the write. */
+	newErrorCount?: number;
 	/** Servers that sent no fresh report in time: the file is unverified for them, not clean. */
 	unreported?: string[];
 	/** Whether the file was formatted */

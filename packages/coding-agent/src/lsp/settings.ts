@@ -131,6 +131,13 @@ export const cfgLspDiagnosticsOnEdit = register({
 	},
 });
 
+/** Opt-in for paired benchmark runs; observations add bounded tool latency. */
+export const cfgLspMeasureEditDiagnostics = register({
+	id: "lsp.measureEditDiagnostics",
+	type: "boolean",
+	default: false,
+});
+
 export const cfgLspDiagnosticsDeduplicate = register({
 	id: "lsp.diagnosticsDeduplicate",
 	type: "boolean",

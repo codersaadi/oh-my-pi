@@ -101,6 +101,7 @@ import {
 } from "./settings";
 import {
 	cfgLspDiagnosticsDeduplicate,
+	cfgLspMeasureEditDiagnostics,
 	cfgLspDiagnosticsOnEdit,
 	cfgLspEnabled,
 	cfgLspFormatOnWrite,
@@ -215,6 +216,7 @@ function createEditWritethrough(session: ToolSession): WritethroughCallback {
 		? createLspWritethrough(session.cwd, {
 				enableFormat,
 				enableDiagnostics,
+				measureDiagnosticDelta: cfgLspMeasureEditDiagnostics.get(session.settings),
 				transformDiagnostics: deduplicate
 					? (filePath, result) => getDiagnosticsLedger(session).reduce(filePath, result)
 					: undefined,

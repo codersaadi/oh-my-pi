@@ -323,3 +323,16 @@ bun packages/metaharness/adapters/scope/cli.ts \
 Use the full pinned cohort for cross-arm comparison. Keep model selection, billing, and egress configuration in the runner environment. Report API-equivalent cost estimates separately from subscription charges. A zero marginal charge cannot supply the denominator of a dollar-normalized throughput score.
 
 Triage failed and long attempts without model calls. From the fork root, run `bun packages/stats/src/scope-failures.ts /tmp/omp-baseline/result.json 20` for one JSON object per selected attempt. Tags are observed failure signals. Sessions without matching evidence return `needsReview: true`.
+
+### Paired regression check
+
+Run both arms with `--measure-edit-diagnostics` when collecting evidence for the merge gate. Use the same pinned fixtures, toolchain, available language servers, model and run settings on both sides. This mode records edit, write and applied AST-edit evidence. Batched writes, unsupported file types, and late or incomplete language-server reports can leave an observation unknown. Unknown observations count against coverage and do not count as clean.
+
+Compare one completed baseline and candidate per reference model. The comparison checks the fixture fingerprint, including hidden oracle content, and recalculates metrics from attempt rows.
+
+```sh
+bun packages/metaharness/adapters/scope/gate.ts \
+  /tmp/omp-baseline/result.json /tmp/omp-candidate/result.json
+```
+
+The comparator runs offline. It exits nonzero for incomplete or unmatched runs, unavailable metrics, a regression, or a tie. CI can invoke it with results from a trusted evaluation runner after the reference baselines are available. The comparison script starts no model calls.

@@ -28,7 +28,7 @@ import { discoverSharedInfra } from "@oh-my-pi/typescript-edit-benchmark/in-proc
 import { BENCH_SETTINGS } from "../../src/bench-settings";
 import { runInProcessCli } from "../../src/in-process-cli";
 import { renderComparison, renderReport, type ScopeResult, type ScopeRun, summarize } from "./result";
-import { loadTasks, type ScopeTask } from "./tasks";
+import { fingerprintTasks, loadTasks, type ScopeTask } from "./tasks";
 import { type PromptRewrite, rescoreRun, runTrial, type TrialConfig } from "./trial";
 
 const RUNS_DIR = path.resolve(import.meta.dir, "..", "..", "..", "..", "runs", "scope");
@@ -68,7 +68,11 @@ async function rescore(files: string[]): Promise<void> {
 			log(`skip ${file}: still running`);
 			continue;
 		}
-		const tasks = new Map((await loadTasks(result.config.tasksDir)).map(task => [task.id, task]));
+		const fixtures = selectTasks(await loadTasks(result.config.tasksDir), result.config.tasks.join(","));
+		if (result.config.taskFingerprint && result.config.taskFingerprint !== (await fingerprintTasks(fixtures))) {
+			throw new Error(`${file}: fixture or oracle changed since the run`);
+		}
+		const tasks = new Map(fixtures.map(task => [task.id, task]));
 		const jobDir = path.dirname(path.resolve(file));
 		result.runs = await Promise.all(
 			result.runs.map(run => {
@@ -136,6 +140,7 @@ async function run(argv: string[]): Promise<void> {
 			"append-system-prompt": { type: "string" },
 			"system-prompt-template": { type: "string" },
 			rewrite: { type: "string" },
+			"measure-edit-diagnostics": { type: "boolean" },
 			timeout: { type: "string" },
 			label: { type: "string" },
 			output: { type: "string" },
@@ -150,6 +155,7 @@ async function run(argv: string[]): Promise<void> {
 	}
 	const tasksDir = values["tasks-dir"] === undefined ? undefined : path.resolve(values["tasks-dir"]);
 	const tasks = selectTasks(await loadTasks(tasksDir), values.tasks);
+	const taskFingerprint = await fingerprintTasks(tasks);
 	const runs = positiveInt(values.runs, "--runs", 1);
 	const concurrency = positiveInt(values.concurrency, "--concurrency", 1);
 	const timeoutSec = positiveInt(values.timeout, "--timeout", 600);
@@ -165,7 +171,9 @@ async function run(argv: string[]): Promise<void> {
 	const reportPath = path.join(jobDir, "report.md");
 	await fs.mkdir(path.join(jobDir, "traces"), { recursive: true });
 
+	const measureEditDiagnostics = values["measure-edit-diagnostics"] === true;
 	const trialConfig: TrialConfig = {
+		measureEditDiagnostics,
 		model,
 		thinking,
 		appendSystemPrompt: appendFile === undefined ? undefined : await Bun.file(appendFile).text(),
@@ -184,6 +192,8 @@ async function run(argv: string[]): Promise<void> {
 			rewrite: values.rewrite ?? null,
 			tasksDir,
 			tasks: tasks.map(task => task.id),
+			taskFingerprint,
+			measureEditDiagnostics,
 			runs,
 			concurrency,
 			timeoutSec,

@@ -51,6 +51,13 @@ export const BENCHMARK_DEFINITIONS: BenchmarkDefinition[] = [
 			{ key: "pass_rate", label: "Pass", format: "percent", higherIsBetter: true },
 			{ key: "ttg", label: "Turns to verified green", format: "number", higherIsBetter: false },
 			{ key: "pchr", label: "Cached input share", format: "percent", higherIsBetter: true },
+			{ key: "first_edit_clean_rate", label: "First-edit clean rate", format: "percent", higherIsBetter: true },
+			{
+				key: "edit_diagnostic_coverage",
+				label: "Edit diagnostic coverage",
+				format: "percent",
+				higherIsBetter: true,
+			},
 			{ key: "cost_per_verified_task", label: "USD per verified task", format: "usd", higherIsBetter: false },
 			{
 				key: "verified_tasks_per_dollar_minute",
@@ -314,6 +321,8 @@ function readScopeSnapshot(jobDir: string): BenchmarkSnapshot {
 			pass_rate: summary.passRate,
 			ttg: summary.turnsToGreen ?? null,
 			pchr: summary.promptCacheHitRatio ?? null,
+			first_edit_clean_rate: summary.firstEditCleanRate ?? null,
+			edit_diagnostic_coverage: summary.editDiagnosticCoverage ?? null,
 			cost_per_verified_task: summary.costPerVerifiedTask ?? null,
 			verified_tasks_per_dollar_minute: summary.verifiedTasksPerDollarMinute ?? null,
 			median_wall_s: summary.medianWallS,

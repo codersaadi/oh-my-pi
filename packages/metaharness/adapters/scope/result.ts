@@ -21,6 +21,9 @@ export interface ScopeConfig {
 	/** Explicit fixture root, when running a pinned external suite. */
 	tasksDir?: string;
 	tasks: string[];
+	/** SHA-256 of task prompts, starter workspaces and hidden oracles. */
+	taskFingerprint?: string;
+	measureEditDiagnostics?: boolean;
 	runs: number;
 	concurrency: number;
 	timeoutSec: number;
@@ -39,6 +42,8 @@ export interface ScopeRun {
 	/** Prompt through external verification, including failures. Absent from older runs. */
 	elapsedThroughOracleMs?: number;
 	hasCommandOracle?: boolean;
+	/** Applied edit calls bucketed by complete before/after diagnostic evidence. */
+	editDiagnostics?: { clean: number; introducedErrors: number; unknown: number };
 	/** Sum of provider request durations. */
 	modelMs: number;
 	/** Wall time with at least one tool running. */
@@ -63,6 +68,8 @@ export interface ScopeRun {
 export interface ScopeSummary {
 	turnsToGreen?: number | null;
 	promptCacheHitRatio?: number | null;
+	firstEditCleanRate?: number | null;
+	editDiagnosticCoverage?: number | null;
 	costPerVerifiedTask?: number | null;
 	verifiedTasksPerDollarMinute?: number | null;
 	runs: number;
@@ -178,6 +185,11 @@ export function summarize(runs: readonly ScopeRun[]): ScopeSummary {
 	const completeUsage = runs.every(run => run.tokens.cacheWrite !== undefined);
 	const multiTurn = runs.filter(run => run.turns > 1);
 	const input = sum(multiTurn.map(run => run.tokens.input + run.tokens.cacheRead + (run.tokens.cacheWrite ?? 0)));
+	const diagnosticRuns = runs.flatMap(run => (run.editDiagnostics ? [run.editDiagnostics] : []));
+	const clean = sum(diagnosticRuns.map(edit => edit.clean));
+	const observed = clean + sum(diagnosticRuns.map(edit => edit.introducedErrors));
+	const edits = observed + sum(diagnosticRuns.map(edit => edit.unknown));
+	const completeDiagnostics = diagnosticRuns.length === runs.length;
 	const minutes = sum(runs.map(run => run.elapsedThroughOracleMs ?? 0)) / 60_000;
 
 	const checkMs = sum(runs.flatMap(run => run.checks.map(check => check.ms)));
@@ -187,10 +199,13 @@ export function summarize(runs: readonly ScopeRun[]): ScopeSummary {
 		promptCacheHitRatio: multiTurn.every(run => run.tokens.cacheWrite !== undefined)
 			? ratio(sum(multiTurn.map(run => run.tokens.cacheRead)), input)
 			: null,
+		firstEditCleanRate: completeDiagnostics && observed > 0 ? ratio(clean, edits) : null,
+		editDiagnosticCoverage: completeDiagnostics ? ratio(observed, edits) : null,
 		costPerVerifiedTask: completeUsage && eligible ? ratio(cost, passes.length) : null,
-		verifiedTasksPerDollarMinute: completeUsage && eligible && runs.every(run => run.elapsedThroughOracleMs !== undefined)
-			? ratio(passes.length, cost * minutes)
-			: null,
+		verifiedTasksPerDollarMinute:
+			completeUsage && eligible && runs.every(run => run.elapsedThroughOracleMs !== undefined)
+				? ratio(passes.length, cost * minutes)
+				: null,
 		passRate: ratio(all.passes, runs.length),
 		medianWallS: all.wallS,
 		medianTurns: all.turns,

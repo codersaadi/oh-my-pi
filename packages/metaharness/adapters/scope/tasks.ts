@@ -5,6 +5,7 @@
  * before `verify` runs: checks the agent never sees. The fixture's suites stay out of this
  * package's `bun test` via `bunfig.toml`.
  */
+import { createHash, type Hash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -79,4 +80,39 @@ export async function loadTasks(dir = TASKS_DIR): Promise<ScopeTask[]> {
 			};
 		}),
 	);
+}
+
+async function hashTree(hash: Hash, root: string, relative = ""): Promise<void> {
+	const entries = await fs.readdir(path.join(root, relative), { withFileTypes: true });
+	entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+	for (const entry of entries) {
+		const name = relative ? `${relative}/${entry.name}` : entry.name;
+		const file = path.join(root, name);
+		if (entry.isDirectory()) {
+			hash.update(JSON.stringify(["directory", name]));
+			await hashTree(hash, root, name);
+		} else if (entry.isFile()) {
+			const mode = (await fs.stat(file)).mode & 0o111;
+			const digest = createHash("sha256")
+				.update(await fs.readFile(file))
+				.digest("hex");
+			hash.update(JSON.stringify(["file", name, mode, digest]));
+		} else if (entry.isSymbolicLink()) {
+			hash.update(JSON.stringify(["symlink", name, await fs.readlink(file)]));
+		} else {
+			throw new Error(`Unsupported fixture entry: ${file}`);
+		}
+	}
+}
+
+/** Content identity for comparing arms across checkouts. The hidden oracle is never included in a prompt. */
+export async function fingerprintTasks(tasks: readonly ScopeTask[]): Promise<string> {
+	const hash = createHash("sha256");
+	for (const { id, prompt, cwd, scope, verify, repoDir, hiddenDir } of tasks) {
+		hash.update(JSON.stringify([id, prompt, cwd, scope, verify]));
+		await hashTree(hash, repoDir);
+		hash.update(JSON.stringify(["hidden", hiddenDir !== null]));
+		if (hiddenDir) await hashTree(hash, hiddenDir);
+	}
+	return hash.digest("hex");
 }
