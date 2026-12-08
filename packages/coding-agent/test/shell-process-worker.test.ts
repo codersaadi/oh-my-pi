@@ -382,22 +382,33 @@ describe.skipIf(process.platform === "win32")("shell process on a pseudo-termina
 	}, 60_000);
 
 	it("goes on after an interrupt its foreground program handles", async () => {
-		// The program takes the interrupt itself, as a REPL or an editor does, and ends only once the
-		// test lets it: an interrupt that ended the command would end it first (status 130). A shell
-		// that went on is still running whenever it judged the interrupt, so the list runs on to
-		// `after`. The program's report a second after it caught the interrupt only gives a shell that
-		// wrongly stopped time to show it; it cannot change the outcome for one that went on.
+		// Use a single foreground process that installs its handler before signaling readiness.
+		// A nested shell waiting on a subprocess has its own interrupt and wait semantics.
 		using tempDir = TempDir.createSync("omp-shell-process-interrupt-");
 		const gate = path.join(tempDir.path(), "gate");
-		const handler = `/bin/sh -c 'trap "echo caught; got=1" INT; echo ready; while [ -z "$got" ]; do sleep 0.05; done; sleep 1; echo outlived; while [ ! -e "${gate}" ]; do sleep 0.05; done'`;
-		const shell = onTerminal(`${handler}; echo after`, os.tmpdir());
-		await shell.seen("ready");
+		const handler = `
+			const gate = ${JSON.stringify(gate)};
+			const interrupt = Promise.withResolvers();
+			process.once("SIGINT", interrupt.resolve);
+			const keepAlive = setInterval(() => {}, 1000);
+			console.log("ready");
+			await interrupt.promise;
+			console.log("caught");
+			await Bun.sleep(1000);
+			console.log("outlived");
+			while (!(await Bun.file(gate).exists())) await Bun.sleep(50);
+			clearInterval(keepAlive);
+		`;
+		const command = quotePosixArgv([process.execPath, "-e", handler]);
+		const shell = onTerminal(`${command}; echo after`, os.tmpdir());
+		await Promise.race([shell.seen("ready"), shell.done]);
+		expect(shell.output()).toContain("ready");
 
 		shell.session.write("\x03");
 		await Promise.race([shell.seen("outlived"), shell.done]);
 		if (shell.output().includes("outlived")) await Bun.write(gate, "");
 
-		expect(await shell.done).toBe(0);
+		expect(await shell.done, shell.output()).toBe(0);
 		expect(shell.output()).toContain("caught\noutlived\nafter\n");
 	}, 60_000);
 });

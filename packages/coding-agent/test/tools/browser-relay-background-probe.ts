@@ -97,6 +97,32 @@ host().hostSays({ t: "linked" });
 await settle();
 
 switch (Bun.env.PROBE_SCENARIO) {
+	case "relay-download-early":
+	case "relay-download-late": {
+		const url = "https://example.com/report.pdf";
+		const item = {
+			id: 7,
+			url,
+			finalUrl: url,
+			filename: "",
+			mime: "application/pdf",
+			state: "in_progress",
+			byExtensionId: "a".repeat(32),
+		};
+		const early = Bun.env.PROBE_SCENARIO === "relay-download-early";
+		probe.startDownload = requestUrl => {
+			if (requestUrl !== url) throw new Error("unexpected download URL");
+			if (early) fire("downloadsOnCreated", item);
+			return item.id;
+		};
+		relaySays({ t: "rpc", id: 1, op: "download", tabId: 5, url });
+		await settleUntil(() => probe.sent.some(frame => frame.t === "rpcResult" && frame.id === 1), "download RPC");
+		if (!early) fire("downloadsOnCreated", item);
+		probe.searchResult = [{ ...item, state: "complete", filename: "/tmp/report.pdf" }];
+		fire("downloadsOnChanged", { id: item.id, state: { previous: "in_progress", current: "complete" } });
+		await settle();
+		break;
+	}
 	case "panel": {
 		const port = new FakePort("omp-panel");
 		fire("runtimeOnConnect", port);

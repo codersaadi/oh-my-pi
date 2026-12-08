@@ -32,7 +32,9 @@ const decidedNames = new Map<number, string | undefined>();
 /** Names this extension gave its own downloads (`chrome.downloads.download`), by URL, for the filename listener. */
 const ownNames = new Map<string, string>();
 /** Downloads the relay asked for (`download`), by URL until Chrome creates the item: the tab they are for. */
-const relayRequests = new Map<string, number>();
+const relayRequests = new Map<string, { tabId: number; announcedId?: number }>();
+/** Chrome can acknowledge download() before announcing its item. During that gap, match by ID. */
+const acknowledgedRelayItems = new Map<number, { tabId: number; expiry: ReturnType<typeof setTimeout> }>();
 /** Chrome's items for the relay's `download` requests: forwarded like a page's. */
 const relayItems = new Set<number>();
 /** The name Chrome suggested for each running download, before any rename, by id. */
@@ -46,11 +48,17 @@ function basename(file: string): string {
 /** Download `url` with the user's session for tab `tabId` (relay `download`); its items name that tab. */
 export async function downloadForTab(tabId: number, url: string): Promise<{ downloadId: number }> {
 	if (chrome.downloads === undefined) throw new Error("this browser exposes no downloads API to the omp extension");
-	relayRequests.set(url, tabId);
+	const request: { tabId: number; announcedId?: number } = { tabId };
+	relayRequests.set(url, request);
 	try {
-		return { downloadId: await chrome.downloads.download({ url }) };
+		const downloadId = await chrome.downloads.download({ url });
+		if (downloadId !== request.announcedId) {
+			const expiry = setTimeout(() => acknowledgedRelayItems.delete(downloadId), NAMING_WAIT_MS * 5);
+			acknowledgedRelayItems.set(downloadId, { tabId, expiry });
+		}
+		return { downloadId };
 	} finally {
-		relayRequests.delete(url);
+		if (relayRequests.get(url) === request) relayRequests.delete(url);
 	}
 }
 
@@ -143,9 +151,17 @@ export function installRelayEvents(): void {
 	// The extension's own downloads (GIF exports) are no page's.
 	chrome.downloads?.onCreated.addListener(item => {
 		// Chrome may announce the extension's own item before it names the extension as its starter.
-		let tabId = relayRequests.get(item.url);
+		const request = relayRequests.get(item.url);
+		const acknowledged = acknowledgedRelayItems.get(item.id);
+		let tabId = acknowledged?.tabId ?? request?.tabId;
 		if (tabId !== undefined) {
-			relayRequests.delete(item.url);
+			if (acknowledged) {
+				clearTimeout(acknowledged.expiry);
+				acknowledgedRelayItems.delete(item.id);
+			} else if (request) {
+				request.announcedId = item.id;
+				relayRequests.delete(item.url);
+			}
 			relayItems.add(item.id);
 		} else if (item.byExtensionId === chrome.runtime.id) {
 			return;
