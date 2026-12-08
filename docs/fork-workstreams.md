@@ -36,3 +36,9 @@ The scope benchmark writes measured fields into its result and exposes them on t
 4. Weeks 9–12, E and F. Measure hard-task resolution and all-branch spend. Exercise filesystem, process, credential and network policy on Linux, macOS and Windows. Keep unattended execution gated on that platform's results.
 
 The initial ChatGPT-backed baseline role selections are `openai-codex/gpt-5.4-mini` (smol), `openai-codex/gpt-5.4` (default) and `openai-codex/gpt-5.5` (slow). These are experiment settings awaiting a completed run. Use subscription access only, with a $0 incremental spend ceiling. Verify that model discovery and all inference stay inside the authorized backend before starting a live arm.
+
+## Fork CI
+
+Ordinary pull requests and main pushes run focused checks. One Linux job selects package type checks and named runtime, shell, browser, edit verification, and metaharness test suites from the changed paths. Shared build and dependency changes widen selection. Browser changes run relay unit tests and two real-browser checks for download attribution and staged upload cleanup. A Rust or native build change builds the Linux addon from the checkout. TypeScript-only checks that need the addon use its pinned package version.
+
+The surface freeze and offline regression tests run on every pull request. Apply the `full-ci` label when a PR needs the inherited Linux test matrix. The existing CI dispatch and release paths still run the broad workflows. Nix also runs on request or when flake, dependency, and build inputs change. The live three-model benchmark runs separately from these automatic checks.

@@ -36,6 +36,7 @@ on:
          - "patches/**"
          - ".github/**"
    pull_request:
+      types: [opened, synchronize, reopened, labeled, unlabeled]
       branches: [main, omp2]
       paths:
          - "packages/**"
@@ -115,19 +116,20 @@ jobs:
    # <sha>:refs/tags/v<version>`), so a release now arrives as a single `push` to
    # `refs/heads/main` — we no longer trigger on the tag ref at all (see
    # `on.push`). This one branch-push run is therefore authoritative: it runs the
-   # full build AND, when HEAD carries a release tag, the release/publish jobs.
+   # focused checks, or the full build and publish jobs when HEAD has a release tag.
    # `release_metadata` resolves that tag once so downstream jobs switch on
    # `is-release` and address the tag by name — `github.ref` is
    # `refs/heads/main` here, not the tag. A `workflow_dispatch` from a `v*` tag
    # ref (or from a tagged main HEAD) is also treated as a release.
    release_metadata:
-      name: Resolve release metadata
+      name: Plan validation
       # Hosted, not vmon: this ~20 s git-tag probe gates the whole release
       # chain and needs no toolchain, so it should not wait on a vmon sandbox
       # (team capacity, snapshot fork) on the release critical path.
       runs-on: ubuntu-22.04
       outputs:
          is-release: ${{ steps.detect.outputs.is-release }}
+         full: ${{ steps.detect.outputs.full }}
          release-tag: ${{ steps.detect.outputs.release-tag }}
          # Canary tags publish to npm's canary dist-tag (derived script-side), mark
          # the GitHub release prerelease, and skip the stable-only brew tap.
@@ -149,6 +151,7 @@ jobs:
            shell: bash
            env:
               SIGNING: ${{ inputs.signing }}
+              FULL_PR: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
            run: |
               signing=${SIGNING:-$(git log -1 --format=%B | sed -n 's/^Signing: //p' | tail -n 1)}
               signing=${signing:-best-effort}
@@ -177,13 +180,95 @@ jobs:
               if [[ "$release_tag" == *-canary.* ]]; then
                 channel=canary
               fi
+              full=false
+              if [ "$is_release" = true ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$FULL_PR" = true ]; then
+                full=true
+              fi
               {
+                echo "full=$full"
                 echo "is-release=$is_release"
                 echo "release-tag=$release_tag"
                 echo "channel=$channel"
               } >> "$GITHUB_OUTPUT"
 
+   focused:
+      name: Focused checks
+      needs: [release_metadata]
+      if: needs.release_metadata.outputs.full == 'false'
+      runs-on: ubuntu-22.04
+      steps:
+         - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+           with:
+              fetch-depth: 2
+              persist-credentials: false
+         - name: Select checks from the changed paths
+           id: scope
+           env:
+              BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+           run: |
+              set -euo pipefail
+              if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+              fi
+              if git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+                git diff --no-renames --name-only -z "$BASE_SHA" HEAD | python3 scripts/fork-ci.py | tee -a "$GITHUB_OUTPUT"
+              else
+                python3 scripts/fork-ci.py --unknown </dev/null | tee -a "$GITHUB_OUTPUT"
+              fi
+         - uses: ./.github/actions/bun-install
+           if: steps.scope.outputs.run == 'true'
+         - name: Type check affected workspaces
+           if: steps.scope.outputs.packages != '[]'
+           env:
+              WORKSPACES: ${{ steps.scope.outputs.packages }}
+           run: |
+              set -euo pipefail
+              while IFS= read -r workspace; do
+                bun run --filter "./packages/$workspace" --if-present check:types
+              done < <(jq -r '.[]' <<< "$WORKSPACES")
+         - name: Build the changed Linux addon
+           if: steps.scope.outputs.native == 'true'
+           run: |
+              if ! command -v bazelisk >/dev/null && ! command -v bazel >/dev/null; then
+                npm install --global @bazel/bazelisk@1.28.1
+              fi
+              bun scripts/bazel-natives.ts linux-x64
+         - name: Install the version-matched Linux addon
+           if: steps.scope.outputs.native == 'false' && steps.scope.outputs.tests != '[]'
+           run: |
+              set -euo pipefail
+              version="$(jq -r '.version' packages/natives/package.json)"
+              tarball="$(npm pack --silent --pack-destination "$RUNNER_TEMP" "@oh-my-pi/pi-natives-linux-x64@$version")"
+              mkdir -p "$RUNNER_TEMP/omp-addon"
+              tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/omp-addon"
+              for name in pi_natives.linux-x64.node pi_natives.linux-x64-baseline.node; do
+                file="$RUNNER_TEMP/omp-addon/package/$name"
+                if [ -f "$file" ]; then
+                  cp "$file" packages/natives/native/pi_natives.linux-x64.node
+                  exit 0
+                fi
+              done
+              echo "::error::Linux addon missing in @oh-my-pi/pi-natives-linux-x64@$version"
+              exit 1
+         - name: Run focused tests
+           if: steps.scope.outputs.tests != '[]'
+           env:
+              FOCUSED_TESTS: ${{ steps.scope.outputs.tests }}
+           run: |
+              set -euo pipefail
+              mapfile -t tests < <(jq -r '.[]' <<< "$FOCUSED_TESTS")
+              bun test --parallel=1 --timeout=120000 --only-failures "${tests[@]}"
+         - name: Run browser integration sentinels
+           if: steps.scope.outputs.browser == 'true'
+           run: |
+              bun test --parallel=1 --timeout=120000 \
+                --test-name-pattern "saves a PDF a link opens|keeps a tab's staged copies" \
+                packages/coding-agent/test/tools/browser-relay-tab-isolation.test.ts \
+                packages/coding-agent/test/tools/browser-upload-contents.test.ts
+
    check:
+      needs: [release_metadata]
+      if: needs.release_metadata.outputs.full == 'true'
       name: Lint, type check & web build
       runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-22.04' || 'vmon-large/from=omp-ci' }}
       steps:
@@ -241,6 +326,8 @@ jobs:
    # extension once and uploads the refreshed lockfile, so a contributor
    # without bazelisk can commit it as-is.
    bazel_lock:
+      needs: [release_metadata]
+      if: needs.release_metadata.outputs.full == 'true'
       name: Check MODULE.bazel.lock freshness
       runs-on: ubuntu-22.04
       steps:
@@ -267,7 +354,8 @@ jobs:
    # release. A skipped required check still satisfies branch protection.
    rust_validate:
       name: Validate Rust workspace (bazel)
-      if: github.event_name != 'pull_request'
+      needs: [release_metadata]
+      if: github.event_name != 'pull_request' && needs.release_metadata.outputs.full == 'true'
       runs-on: vmon-large/from=omp-ci
       steps:
          - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -320,6 +408,8 @@ jobs:
    # other target in parallel. Job name says "bazel" for continuity
    # with required checks.
    native_addons:
+      needs: [release_metadata]
+      if: needs.release_metadata.outputs.full == 'true'
       name: Build native addons (bazel)
       runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-22.04' || 'vmon-large/from=omp-ci' }}
       # actions: write lets main prune superseded addon cache entries.
@@ -517,7 +607,8 @@ jobs:
    # the build also keeps the remote cache warm for release runs.
    native_addons_cross:
       name: Build native addons (bazel, cross targets)
-      if: github.event_name != 'pull_request'
+      needs: [release_metadata]
+      if: github.event_name != 'pull_request' && needs.release_metadata.outputs.full == 'true'
       runs-on: vmon-large/from=omp-ci
       steps:
          - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
